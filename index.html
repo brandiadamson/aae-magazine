@@ -160,7 +160,7 @@ a.tel{font-weight:600;text-decoration:none}
     </div>
     <div class="nearwrap">
       <button id="nearMe" type="button">Near Me — use my current location</button>
-      <p class="nearhint">No state needed — tap Near Me and it finds the stops closest to where you are right now.</p>
+      <p class="nearhint">No state needed — tap Near Me and it finds the stops closest to where you are right now. Location is fetched fresh every time you open this page — it never reuses where you were before.</p>
     </div>
     <div class="toggle" role="group" aria-label="Browse by">
       <button id="btnList" type="button" class="on">By List</button>
@@ -637,7 +637,7 @@ for(var ri=0; ri<rbtns.length; ri++){
     syncRadiusBtns();
     if(nearActive){
       nearBtn.textContent = 'Near Me is ON — within '+NEAR_RADIUS_MI+' mi — tap to show all';
-      locLine.textContent = 'Using your current location ('+userPos.lat.toFixed(4)+', '+userPos.lon.toFixed(4)+') — showing only places within '+NEAR_RADIUS_MI+' miles, nearest first. No state needed.';
+      locLine.textContent = locLabel();
     }
     render();
     if(nearActive) scrollToResults();
@@ -676,7 +676,7 @@ function turnNearOn(){
   syncRadiusBtns();
   nearBtn.textContent = 'Near Me is ON — within '+NEAR_RADIUS_MI+' mi — tap to show all';
   nearBtn.classList.add('located');
-  locLine.textContent = 'Using your current location ('+userPos.lat.toFixed(4)+', '+userPos.lon.toFixed(4)+') — showing only places within '+NEAR_RADIUS_MI+' miles, nearest first. No state needed.';
+  locLine.textContent = locLabel();
   locLine.classList.add('show');
   render();
   scrollToResults();
@@ -692,31 +692,45 @@ function turnNearOff(){
   locLine.classList.add('show');
   render();
 }
-/* Ask the phone for its current location. Runs only from a tap, so the
-   browser's location prompt appears. A fix older than 5 minutes is
-   refreshed — a moving truck should never be located off a stale fix.
-   Falls back to the last known fix if a fresh one cannot be got. */
+/* Ask the phone for its current location — FRESH, every single time.
+   No cached fix is ever reused: maximumAge is 0 and there is no
+   reuse window, so reopening the page, coming back to it, or tapping
+   Near Me / Update always locates where you are NOW, never where
+   you were. Falls back to the last known fix only if a fresh one
+   cannot be got, and the line on screen shows when that fix was taken. */
 var locating = false;
+var locatingWaiters = [];
+function locTimeStr(ts){
+  try{ return new Date(ts).toLocaleTimeString([], {hour:'numeric', minute:'2-digit', second:'2-digit'}); }catch(e){ return ''; }
+}
+function locLabel(){
+  return 'Using your current location ('+userPos.lat.toFixed(4)+', '+userPos.lon.toFixed(4)+') — updated '+locTimeStr(userPosAt)+' — showing only places within '+NEAR_RADIUS_MI+' miles, nearest first. No state needed.';
+}
+function invalidateLocation(){ userPos = null; userPosAt = 0; }
+function flushLocating(ok){
+  locating = false;
+  var ws = locatingWaiters; locatingWaiters = [];
+  ws.forEach(function(fn){ fn(ok); });
+}
 function requestLocation(done){
-  if(userPos && (Date.now() - userPosAt) < 300000){ done(true); return; }
+  if(locating){ locatingWaiters.push(done); return; }
   if(!navigator.geolocation){
     locLine.textContent = 'Location is not available on this device or browser — distances are hidden, everything else still works. You can still browse by list above.';
     locLine.classList.add('show');
     done(false);
     return;
   }
-  if(locating) return;
   locating = true;
+  locatingWaiters.push(done);
   nearBtn.textContent = 'Finding your location\u2026';
   navigator.geolocation.getCurrentPosition(function(pos){
-    locating = false;
     userPos = { lat: pos.coords.latitude, lon: pos.coords.longitude };
     userPosAt = Date.now();
-    done(true);
+    flushLocating(true);
   }, function(err){
-    locating = false;
+    var hadStale = !!userPos;
     nearBtn.textContent = nearActive ? 'Near Me is ON — within '+NEAR_RADIUS_MI+' mi — tap to show all' : 'Near Me — use my current location';
-    if(userPos){ done(true); return; }
+    if(hadStale){ flushLocating(true); return; }
     if(err && err.code === 1){
       locLine.textContent = 'Location is turned off for this page. On an iPhone: open Settings \u2192 Privacy & Security \u2192 Location Services, make sure it is on, then find Safari (or this Home Screen app) and allow location — then tap \u201CNear Me\u201D again. No state needed once location is on.';
     } else if(err && err.code === 3){
@@ -725,18 +739,17 @@ function requestLocation(done){
       locLine.textContent = 'Your location could not be found right now — tap \u201CNear Me\u201D again to retry. Everything else still works.';
     }
     locLine.classList.add('show');
-    done(false);
-  }, { enableHighAccuracy: true, timeout: 20000, maximumAge: 60000 });
+    flushLocating(false);
+  }, { enableHighAccuracy: true, timeout: 20000, maximumAge: 0 });
 }
 nearBtn.addEventListener('click', function(){
   if(nearActive){ turnNearOff(); return; }
   requestLocation(function(ok){ if(ok) turnNearOn(); });
 });
 document.getElementById('refreshLoc').addEventListener('click', function(){
-  userPosAt = 0;
   requestLocation(function(ok){
     if(ok && nearActive){
-      locLine.textContent = 'Location updated ('+userPos.lat.toFixed(4)+', '+userPos.lon.toFixed(4)+') — showing only places within '+NEAR_RADIUS_MI+' miles, nearest first.';
+      locLine.textContent = locLabel();
       locLine.classList.add('show');
       render();
       scrollToResults();
@@ -746,7 +759,55 @@ document.getElementById('refreshLoc').addEventListener('click', function(){
   });
 });
 
+/* Reset on EVERY open — this is the fix for "location needs to reset
+   every time it is opened":
+   - A normal load starts with userPos = null already, so nothing stale
+     can show.
+   - iPhones restored from the back/forward cache (Home Screen apps do
+     this a lot) bring the OLD page and OLD fix back to life — pageshow
+     with persisted=true catches that and forces a fresh fix.
+   - Leaving the page and coming back to it (visibilitychange) does the
+     same: the old fix is thrown away and, if Near Me was on, a fresh
+     one is fetched automatically.
+   - On a fresh open, if location permission was already granted, a
+     fresh fix is fetched automatically so Near Me is already current —
+     no manual reset and no state to type in. If permission has not
+     been granted yet, nothing prompts until Near Me is tapped. */
+var wasHidden = false;
+document.addEventListener('visibilitychange', function(){
+  if(document.hidden){ wasHidden = true; return; }
+  if(!wasHidden) return;
+  wasHidden = false;
+  var hadNear = nearActive;
+  invalidateLocation();
+  if(hadNear){
+    requestLocation(function(ok){
+      if(ok){ turnNearOn(); }
+      else{ nearActive = false; radiusRow.hidden = true; nearBtn.textContent = 'Near Me — use my current location'; nearBtn.classList.remove('located'); render(); }
+    });
+  }
+});
+window.addEventListener('pageshow', function(ev){
+  if(ev && ev.persisted){
+    var hadNear = nearActive;
+    invalidateLocation();
+    if(hadNear) requestLocation(function(ok){ if(ok) turnNearOn(); });
+  }
+});
+function autoLocateOnOpen(){
+  if(!navigator.geolocation) return;
+  if(!navigator.permissions || !navigator.permissions.query) return;
+  try{
+    navigator.permissions.query({ name: 'geolocation' }).then(function(st){
+      if(st && st.state === 'granted' && !userPos){
+        requestLocation(function(ok){ if(ok) turnNearOn(); });
+      }
+    }).catch(function(){});
+  }catch(e){}
+}
+
 render();
+autoLocateOnOpen();
 </script>
 </body>
 </html>
