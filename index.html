@@ -4,6 +4,18 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>AA&amp;E Magazine View</title>
+<link rel="apple-touch-icon" sizes="180x180" href="https://brandiadamson.github.io/aae-magazine/apple-touch-icon.png">
+<link rel="icon" type="image/png" sizes="180x180" href="https://brandiadamson.github.io/aae-magazine/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-title" content="AA&amp;E">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#1d4ed8">
+<meta name="description" content="AA&amp;E stops reference — bases, fam camps, truck stops, fuel, food, scales and parking. Save to your Home Screen for one-tap access, and tap Near Me to find stops around your current location — no state needed.">
+<meta property="og:title" content="AA&amp;E">
+<meta property="og:description" content="Bases, fam camps, truck stops, fuel, food, scales and parking — tap Near Me to find stops near your current location.">
+<meta property="og:type" content="website">
+<meta property="og:image" content="https://brandiadamson.github.io/aae-magazine/apple-touch-icon.png">
 <style>
 :root{
   color-scheme: light dark;
@@ -53,6 +65,11 @@ body{margin:0;background:var(--bg);color:var(--ink);
 .filters button{flex:1 1 150px;min-height:44px;font-size:15px;font-weight:600;
   border:1px solid var(--line);border-radius:12px;background:var(--panel);color:var(--ink);cursor:pointer}
 .filters button.located{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
+.nearwrap{margin-top:10px}
+#nearMe{width:100%;min-height:54px;font-size:17px;font-weight:700;border-radius:12px;
+  border:1px solid var(--accent);background:var(--accent);color:var(--accent-ink);cursor:pointer;padding:10px 14px}
+#nearMe.located{background:var(--panel);color:var(--accent);border-color:var(--accent)}
+.nearhint{color:var(--muted);font-size:14px;margin:6px 2px 0}
 .countline{color:var(--muted);font-size:14px;margin:12px 2px 0}
 .locline{display:none;background:var(--dist);color:var(--dist-ink);border-radius:12px;
   padding:10px 14px;font-size:15px;font-weight:600;margin-top:10px}
@@ -141,6 +158,10 @@ a.tel{font-weight:600;text-decoration:none}
       <input id="q" type="search" placeholder="Search names, towns, phones, notes…" aria-label="Search all entries" autocomplete="off">
       <button id="clear" type="button" hidden>Clear</button>
     </div>
+    <div class="nearwrap">
+      <button id="nearMe" type="button">Near Me — use my current location</button>
+      <p class="nearhint">No state needed — tap Near Me and it finds the stops closest to where you are right now.</p>
+    </div>
     <div class="toggle" role="group" aria-label="Browse by">
       <button id="btnList" type="button" class="on">By List</button>
       <button id="btnState" type="button">By State</button>
@@ -158,7 +179,6 @@ a.tel{font-weight:600;text-decoration:none}
       <button type="button" class="qchip" data-cat="scales">Scales <span class="c" id="qc-scales"></span></button>
     </div>
     <div class="filters">
-      <button id="nearMe" type="button">Near Me — within 100 miles</button>
       <select id="fSort" aria-label="Sort results">
         <option value="az">Sort: A–Z by name</option>
         <option value="near">Sort: nearest first</option>
@@ -169,6 +189,7 @@ a.tel{font-weight:600;text-decoration:none}
       <button type="button" class="rbtn" data-r="25">25 mi</button>
       <button type="button" class="rbtn" data-r="50">50 mi</button>
       <button type="button" class="rbtn on" data-r="100">100 mi</button>
+      <button type="button" class="rbtn" id="refreshLoc">Update my location</button>
     </div>
     <div class="filters">
       <button id="semiToggle" type="button" aria-pressed="false">Semi access confirmed only</button>
@@ -205,6 +226,7 @@ var semiOnly = false;        // true = hide stops flagged "Semi access not confi
 var view = 'list';           // 'list' | 'state'
 var curList = LISTS[0];
 var userPos = null;          // {lat, lon}
+var userPosAt = 0;           // when that fix was taken (ms)
 var sortMode = 'az';
 var nearActive = false;      // true = only show places within NEAR_RADIUS_MI
 var NEAR_RADIUS_MI = 100;
@@ -557,8 +579,11 @@ fHwy.addEventListener('change', function(){ render(); scrollToResults(); });
 fSort.addEventListener('change', function(){
   sortMode = this.value;
   if(sortMode==='near' && !userPos){
-    locLine.textContent = 'Tap \u201CNear Me\u201D first so distances can be worked out.';
-    locLine.classList.add('show');
+    /* nearest-first needs a location — go get it, same as tapping Near Me */
+    requestLocation(function(ok){
+      if(ok){ turnNearOn(); } else { sortMode = 'az'; fSort.value = 'az'; render(); }
+    });
+    return;
   }
   render();
 });
@@ -611,8 +636,8 @@ for(var ri=0; ri<rbtns.length; ri++){
     NEAR_RADIUS_MI = parseInt(this.getAttribute('data-r'),10);
     syncRadiusBtns();
     if(nearActive){
-      nearBtn.textContent = 'Near Me — within '+NEAR_RADIUS_MI+' mi (on) — tap to show all';
-      locLine.textContent = 'You are here: '+userPos.lat.toFixed(4)+', '+userPos.lon.toFixed(4)+' — showing only places within '+NEAR_RADIUS_MI+' miles, nearest first.';
+      nearBtn.textContent = 'Near Me is ON — within '+NEAR_RADIUS_MI+' mi — tap to show all';
+      locLine.textContent = 'Using your current location ('+userPos.lat.toFixed(4)+', '+userPos.lon.toFixed(4)+') — showing only places within '+NEAR_RADIUS_MI+' miles, nearest first. No state needed.';
     }
     render();
     if(nearActive) scrollToResults();
@@ -635,14 +660,23 @@ function scrollToResults(){
   }, 60);
 }
 function turnNearOn(){
+  /* Near Me works off the phone's location alone — clear any state, city
+     or highway picked earlier so it can never hide the stops around you.
+     You should never have to put a state in to use Near Me. */
+  if(fState.value || fCity.value || fHwy.value){
+    fState.value = '';
+    fCity.value = '';
+    fHwy.value = '';
+    buildCityOptions();
+  }
   nearActive = true;
   sortMode = 'near';
   fSort.value = 'near';
   radiusRow.hidden = false;
   syncRadiusBtns();
-  nearBtn.textContent = 'Near Me — within '+NEAR_RADIUS_MI+' mi (on) — tap to show all';
+  nearBtn.textContent = 'Near Me is ON — within '+NEAR_RADIUS_MI+' mi — tap to show all';
   nearBtn.classList.add('located');
-  locLine.textContent = 'You are here: '+userPos.lat.toFixed(4)+', '+userPos.lon.toFixed(4)+' — showing only places within '+NEAR_RADIUS_MI+' miles, nearest first.';
+  locLine.textContent = 'Using your current location ('+userPos.lat.toFixed(4)+', '+userPos.lon.toFixed(4)+') — showing only places within '+NEAR_RADIUS_MI+' miles, nearest first. No state needed.';
   locLine.classList.add('show');
   render();
   scrollToResults();
@@ -652,29 +686,64 @@ function turnNearOff(){
   sortMode = 'az';
   fSort.value = 'az';
   radiusRow.hidden = true;
-  nearBtn.textContent = 'Near Me — within '+NEAR_RADIUS_MI+' miles';
+  nearBtn.textContent = 'Near Me — use my current location';
   nearBtn.classList.remove('located');
-  locLine.textContent = 'Showing everything again — distances still show on each entry. Tap \u201CNear Me\u201D to narrow back to '+NEAR_RADIUS_MI+' miles.';
+  locLine.textContent = 'Showing everything again — distances still show on each entry. Tap \u201CNear Me\u201D to narrow back to '+NEAR_RADIUS_MI+' miles around you.';
   locLine.classList.add('show');
   render();
 }
-nearBtn.addEventListener('click', function(){
-  if(nearActive){ turnNearOff(); return; }
-  if(userPos){ turnNearOn(); return; }
+/* Ask the phone for its current location. Runs only from a tap, so the
+   browser's location prompt appears. A fix older than 5 minutes is
+   refreshed — a moving truck should never be located off a stale fix.
+   Falls back to the last known fix if a fresh one cannot be got. */
+var locating = false;
+function requestLocation(done){
+  if(userPos && (Date.now() - userPosAt) < 300000){ done(true); return; }
   if(!navigator.geolocation){
-    locLine.textContent = 'Location is not available on this device — distances are hidden, everything else still works.';
+    locLine.textContent = 'Location is not available on this device or browser — distances are hidden, everything else still works. You can still browse by list above.';
     locLine.classList.add('show');
+    done(false);
     return;
   }
-  nearBtn.textContent = 'Finding you\u2026';
+  if(locating) return;
+  locating = true;
+  nearBtn.textContent = 'Finding your location\u2026';
   navigator.geolocation.getCurrentPosition(function(pos){
+    locating = false;
     userPos = { lat: pos.coords.latitude, lon: pos.coords.longitude };
-    turnNearOn();
-  }, function(){
-    nearBtn.textContent = 'Near Me — within '+NEAR_RADIUS_MI+' miles';
-    locLine.textContent = 'Location was not shared — showing everything. Allow location and tap \u201CNear Me\u201D again to see places within '+NEAR_RADIUS_MI+' miles.';
+    userPosAt = Date.now();
+    done(true);
+  }, function(err){
+    locating = false;
+    nearBtn.textContent = nearActive ? 'Near Me is ON — within '+NEAR_RADIUS_MI+' mi — tap to show all' : 'Near Me — use my current location';
+    if(userPos){ done(true); return; }
+    if(err && err.code === 1){
+      locLine.textContent = 'Location is turned off for this page. On an iPhone: open Settings \u2192 Privacy & Security \u2192 Location Services, make sure it is on, then find Safari (or this Home Screen app) and allow location — then tap \u201CNear Me\u201D again. No state needed once location is on.';
+    } else if(err && err.code === 3){
+      locLine.textContent = 'Finding your location timed out — check your signal and tap \u201CNear Me\u201D again.';
+    } else {
+      locLine.textContent = 'Your location could not be found right now — tap \u201CNear Me\u201D again to retry. Everything else still works.';
+    }
     locLine.classList.add('show');
-  }, { enableHighAccuracy: true, timeout: 15000, maximumAge: 300000 });
+    done(false);
+  }, { enableHighAccuracy: true, timeout: 20000, maximumAge: 60000 });
+}
+nearBtn.addEventListener('click', function(){
+  if(nearActive){ turnNearOff(); return; }
+  requestLocation(function(ok){ if(ok) turnNearOn(); });
+});
+document.getElementById('refreshLoc').addEventListener('click', function(){
+  userPosAt = 0;
+  requestLocation(function(ok){
+    if(ok && nearActive){
+      locLine.textContent = 'Location updated ('+userPos.lat.toFixed(4)+', '+userPos.lon.toFixed(4)+') — showing only places within '+NEAR_RADIUS_MI+' miles, nearest first.';
+      locLine.classList.add('show');
+      render();
+      scrollToResults();
+    } else if(ok){
+      turnNearOn();
+    }
+  });
 });
 
 render();
